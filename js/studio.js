@@ -156,7 +156,11 @@
       "Cleanup applied (threshold " +
         result.threshold +
         (threshold > 0 ? ", manual" : ", auto") +
-        "). Pick a provider and choose Generate, or Send to Board to trace over it."
+        ")" +
+      (result.deskewAngle
+        ? ", deskewed " + Math.abs(result.deskewAngle).toFixed(1) + "°"
+        : "") +
+      ". Pick a provider and choose Generate, or Send to Board to trace over it."
     );
   });
 
