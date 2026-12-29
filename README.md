@@ -24,8 +24,8 @@ You can use Gitpod in the cloud [![Gitpod Ready-to-Code](https://img.shields.io/
 In addition to the drawing board, the page includes a Sketch Studio section:
 
 - **Capture** a photo of a hand-drawn sketch from a file or your device camera.
-- **Enhance** it locally (grayscale, contrast, auto threshold, crop to the
-  drawing) - all in the browser, nothing is uploaded.
+- **Enhance** it locally (automatic small-angle deskew, grayscale, contrast,
+  auto threshold, crop to the drawing) - all in the browser, nothing is uploaded.
 - **Generate** further output through a pluggable provider. The built-in
   local provider produces a transparent PNG/SVG cleanup offline with no
   model. You can also point the app at your own free model endpoint.

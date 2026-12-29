@@ -88,7 +88,111 @@
         bestT = th;
       }
     }
-    return bestT;
+    // `preprocess` treats pixels below the threshold as ink. Return the first
+    // value above the darkest class so pure black/white images retain their ink.
+    return Math.min(255, bestT + 1);
+  }
+
+  function projectionScore(gray, width, height, threshold, angle) {
+    // Estimate at a bounded resolution so large camera photos stay responsive.
+    var sampleStep = Math.max(1, Math.ceil(Math.max(width, height) / 600));
+    var diagonal = Math.ceil(Math.sqrt(width * width + height * height) / sampleStep) + 2;
+    var rows = new Uint32Array(diagonal);
+    var centerX = (width - 1) / 2;
+    var centerY = (height - 1) / 2;
+    var sin = Math.sin(angle);
+    var cos = Math.cos(angle);
+    var total = 0;
+
+    for (var y = 0; y < height; y += sampleStep) {
+      for (var x = 0; x < width; x += sampleStep) {
+        if (gray[y * width + x] < threshold) {
+          var rotatedY = (sin * (x - centerX) + cos * (y - centerY)) / sampleStep;
+          var row = Math.round(rotatedY + diagonal / 2);
+          if (row >= 0 && row < diagonal) rows[row]++;
+          total++;
+        }
+      }
+    }
+
+    if (total < 50) return 0;
+    var score = 0;
+    for (var i = 0; i < rows.length; i++) score += rows[i] * rows[i];
+    return score / (total * total);
+  }
+
+  /* Return the small correction angle (degrees) that best aligns horizontal
+     ink rows. A minimum score improvement prevents rotating already-level or
+     unstructured sketches because of pixel noise. */
+  function estimateSkewAngle(gray, width, height, threshold) {
+    if (!gray || width < 2 || height < 2) return 0;
+
+    var maxAngle = (6 * Math.PI) / 180;
+    var coarseStep = (0.5 * Math.PI) / 180;
+    var sampleStep = Math.max(1, Math.ceil(Math.max(width, height) / 600));
+    var sampledPixels = Math.ceil(width / sampleStep) * Math.ceil(height / sampleStep);
+    var inkPixels = 0;
+    for (var y = 0; y < height; y += sampleStep) {
+      for (var x = 0; x < width; x += sampleStep) {
+        if (gray[y * width + x] < threshold) inkPixels++;
+      }
+    }
+    // A handful of isolated dots cannot provide a reliable dominant angle.
+    if (inkPixels < Math.max(50, sampledPixels * 0.003)) return 0;
+
+    var baseline = projectionScore(gray, width, height, threshold, 0);
+    if (baseline === 0) return 0;
+
+    var bestAngle = 0;
+    var bestScore = baseline;
+    for (var angle = -maxAngle; angle <= maxAngle + 1e-8; angle += coarseStep) {
+      var score = projectionScore(gray, width, height, threshold, angle);
+      if (score > bestScore) {
+        bestScore = score;
+        bestAngle = angle;
+      }
+    }
+
+    var refineStep = (0.1 * Math.PI) / 180;
+    var refineStart = Math.max(-maxAngle, bestAngle - coarseStep);
+    var refineEnd = Math.min(maxAngle, bestAngle + coarseStep);
+    for (var refined = refineStart; refined <= refineEnd + 1e-8; refined += refineStep) {
+      var refinedScore = projectionScore(gray, width, height, threshold, refined);
+      if (refinedScore > bestScore) {
+        bestScore = refinedScore;
+        bestAngle = refined;
+      }
+    }
+
+    if (
+      Math.abs(bestAngle) < (0.35 * Math.PI) / 180 ||
+      Math.abs(bestAngle) >= maxAngle - coarseStep ||
+      bestScore < baseline * 1.015
+    ) {
+      return 0;
+    }
+    return (bestAngle * 180) / Math.PI;
+  }
+
+  function rotateCanvas(sourceCanvas, angleDegrees) {
+    if (!angleDegrees) return sourceCanvas;
+
+    var angle = (angleDegrees * Math.PI) / 180;
+    var width = sourceCanvas.width;
+    var height = sourceCanvas.height;
+    var sin = Math.abs(Math.sin(angle));
+    var cos = Math.abs(Math.cos(angle));
+    var rotated = document.createElement("canvas");
+    rotated.width = Math.ceil(width * cos + height * sin);
+    rotated.height = Math.ceil(height * cos + width * sin);
+
+    var ctx = rotated.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, rotated.width, rotated.height);
+    ctx.translate(rotated.width / 2, rotated.height / 2);
+    ctx.rotate(angle);
+    ctx.drawImage(sourceCanvas, -width / 2, -height / 2);
+    return rotated;
   }
 
   function findInkBounds(gray, width, height, threshold) {
@@ -117,14 +221,24 @@
   }
 
   /* Turn a photo of a sketch into a clean, cropped black-on-white canvas.
-     options.threshold: 0 means auto (Otsu). */
+     options.threshold: 0 means auto (Otsu); options.deskew: false disables rotation. */
   function preprocess(sourceCanvas, options) {
     var opts = options || {};
     var width = sourceCanvas.width;
     var height = sourceCanvas.height;
     var ctx = sourceCanvas.getContext("2d");
     var gray = stretchContrast(getGrayscale(ctx, width, height));
-    var threshold = opts.threshold && opts.threshold > 0 ? opts.threshold : otsuThreshold(gray);
+    var manualThreshold = opts.threshold && opts.threshold > 0;
+    var threshold = manualThreshold ? opts.threshold : otsuThreshold(gray);
+    var deskewAngle = opts.deskew === false ? 0 : estimateSkewAngle(gray, width, height, threshold);
+    if (deskewAngle) {
+      sourceCanvas = rotateCanvas(sourceCanvas, deskewAngle);
+      width = sourceCanvas.width;
+      height = sourceCanvas.height;
+      ctx = sourceCanvas.getContext("2d");
+      gray = stretchContrast(getGrayscale(ctx, width, height));
+      if (!manualThreshold) threshold = otsuThreshold(gray);
+    }
     var bounds = findInkBounds(gray, width, height, threshold);
     if (!bounds) {
       bounds = { x: 0, y: 0, width: width, height: height };
@@ -146,7 +260,7 @@
       }
     }
     outCtx.putImageData(outData, 0, 0);
-    return { canvas: out, threshold: threshold, bounds: bounds };
+    return { canvas: out, threshold: threshold, bounds: bounds, deskewAngle: deskewAngle };
   }
 
   function startCamera(videoEl) {
@@ -176,6 +290,7 @@
     loadImageFromFile: loadImageFromFile,
     drawToCanvas: drawToCanvas,
     preprocess: preprocess,
+    estimateSkewAngle: estimateSkewAngle,
     startCamera: startCamera,
     stopCamera: stopCamera
   };
